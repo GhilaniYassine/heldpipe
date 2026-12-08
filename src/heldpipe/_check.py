@@ -247,6 +247,9 @@ def demo(on_ready: Callable[[], None] = lambda: None) -> list[tuple[str, Verdict
     jobs = [(case, label, target) for case in DEMO_CASES for label, target in DEMO_RUNNERS]
     results: list[Any] = [None] * len(jobs)
     cancel_read, cancel_write = os.pipe()
+    # Events, not join(): on CPython 3.10 an interrupted join can call a live thread done.
+    finished = [threading.Event() for _ in jobs]
+    started: list[threading.Event] = []
 
     def work(index: int, case: Case, label: str, target: str) -> None:
         try:
@@ -256,20 +259,21 @@ def demo(on_ready: Callable[[], None] = lambda: None) -> list[tuple[str, Verdict
             results[index] = (label, judge(case, seen))
         except BaseException as exc:
             results[index] = exc
+        finally:
+            finished[index].set()
 
-    threads = [threading.Thread(target=work, args=(i, *job)) for i, job in enumerate(jobs)]
     try:
-        for thread in threads:
-            thread.start()
+        for index, job in enumerate(jobs):
+            threading.Thread(target=work, args=(index, *job)).start()
+            started.append(finished[index])
         on_ready()
-        for thread in threads:
-            thread.join()
+        for event in started:
+            event.wait()
     finally:
         # Interrupted: tell every call still running to cancel, and wait for that.
         os.write(cancel_write, b"x")
-        for thread in threads:
-            if thread.ident is not None:
-                thread.join()
+        for event in started:
+            event.wait()
         os.close(cancel_read)
         os.close(cancel_write)
     for result in results:
