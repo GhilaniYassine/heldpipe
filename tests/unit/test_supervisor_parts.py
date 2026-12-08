@@ -1,6 +1,7 @@
 """The pure parts of the supervisor: output cap, /proc parsing, formatting."""
 
 import os
+import tempfile
 import unittest
 
 from heldpipe import _api, _supervisor
@@ -94,6 +95,17 @@ class SignalRuleTest(unittest.TestCase):
         finally:
             os.kill = original
         self.assertEqual(sent, [])
+
+
+class SnapshotTest(unittest.TestCase):
+    def test_a_log_is_cut_like_a_stream(self):
+        with tempfile.TemporaryFile() as handle:
+            handle.write(b"0123456789")
+            handle.flush()
+            for limit in (0, 1, 4, 5, 10, 11):
+                output, total, truncated = _supervisor.snapshot(handle.fileno(), limit)
+                kept = capture(limit, b"0123456789")
+                self.assertEqual((output, total, truncated), (kept.value(), 10, kept.truncated))
 
 
 class SourceTest(unittest.TestCase):

@@ -96,3 +96,15 @@ class LimitTest(unittest.TestCase):
     def test_unknown_leftovers_mode(self):
         with self.assertRaises(ValueError):
             spec(leftovers="ignore")
+
+
+class KeepArgumentTest(unittest.TestCase):
+    def test_modes(self):
+        self.assertFalse(spec()["keep"])
+        self.assertTrue(spec(leftovers="keep")["keep"])
+
+    def test_log_dir_is_absolute_and_only_for_keep(self):
+        built = spec(leftovers="keep", log_dir="logs")
+        self.assertEqual(base64.b64decode(built["log_dir"]), os.fsencode(os.path.abspath("logs")))
+        with self.assertRaises(ValueError):
+            spec(log_dir="/tmp")
