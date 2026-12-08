@@ -6,3 +6,7 @@ dist/
 .venv/
 .pytest_cache/
 .env
+*.log
+*.pyz
+.ruff_cache/
+.mypy_cache/
