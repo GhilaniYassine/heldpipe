@@ -10,7 +10,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import NoReturn
 
-from . import __version__
+from . import __version__, _check
 from ._api import HeldpipeError, Result, run
 
 EXIT_TIMEOUT = 124
@@ -59,6 +59,30 @@ def build_parser() -> Parser:
     runner.add_argument("--cwd", metavar="DIR")
     runner.add_argument("--log-dir", metavar="DIR", help="with --leftovers keep")
     runner.add_argument("--json", action="store_true", help="print one JSON object")
+
+    checker = commands.add_parser(
+        "check",
+        help="test another shell runner for the bug",
+        description="Run eight cases through a runner and judge it from outside. "
+        "Exit 0 if all pass, 1 if any fails, 125 if it cannot be judged.",
+        allow_abbrev=False,
+    )
+    target = checker.add_mutually_exclusive_group(required=True)
+    target.add_argument(
+        "--python", metavar="MODULE:FUNCTION", help="called as FUNCTION(command, timeout=S)"
+    )
+    target.add_argument(
+        "--cmd", metavar="TEMPLATE", help="a command line with {command} and optionally {timeout}"
+    )
+    checker.add_argument("--timeout", type=float, default=2.0, metavar="S", help="default 2")
+    checker.add_argument("--json", action="store_true", help="print one JSON object")
+
+    commands.add_parser(
+        "demo",
+        help="show the bug and the fix, live",
+        description="Compare the standard library with heldpipe on three cases.",
+        allow_abbrev=False,
+    )
     return parser
 
 
@@ -70,11 +94,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         words, command = words[:split], words[split + 1 :]
     parser = build_parser()
     args = parser.parse_args(words)
-    if not command:
+    if args.action == "run" and not command:
         parser.error('"--" and a command are required: heldpipe run -- COMMAND')
+    if args.action != "run" and command is not None:
+        parser.error(f"{args.action} takes no command after --")
     try:
         with stop_signals():
-            return run_command(args, command)
+            if command:
+                return run_command(args, command)
+            return check_command(args) if args.action == "check" else demo_command()
     except Interrupted as stop:
         return 128 + stop.signum
 
@@ -126,6 +154,67 @@ def run_command(args: argparse.Namespace, command: list[str]) -> int:
         for line in notes(result, args.timeout, args.max_output):
             note(line)
     return exit_status(result)
+
+
+def check_command(args: argparse.Namespace) -> int:
+    try:
+        if not 0 < args.timeout <= 3600:
+            raise ValueError("--timeout must be more than 0 and at most 3600")
+        runner = _check.parse_runner(args.python, args.cmd)
+    except ValueError as exc:
+        note(f"error: {exc}")
+        return EXIT_FAILURE
+    limit = _check.limit_for(args.timeout)
+    verdicts = []
+    try:
+        _check.preflight(runner, args.timeout)
+        if not args.json:
+            say(
+                f"heldpipe check: {printable(runner.target)}  "
+                f"(timeout {args.timeout:g} s, limit {limit:g} s)\n"
+            )
+            say(_check.CHECK_HEADER)
+        for verdict in _check.check(runner, args.timeout):
+            verdicts.append(verdict)
+            if not args.json:
+                say(printable(_check.check_row(verdict, limit)))
+    except (_check.CouldNotJudge, OSError, HeldpipeError) as exc:
+        return cannot_judge(exc, args.json)
+    passed = sum(verdict.passed for verdict in verdicts)
+    if args.json:
+        say(json.dumps(_check.check_json(runner, args.timeout, verdicts)))
+    else:
+        say(f"\n{passed} of {len(verdicts)} passed")
+    return 0 if passed == len(verdicts) else 1
+
+
+def demo_command() -> int:
+    try:
+        rows = _check.demo(on_ready=lambda: say("running 9 cases, a few seconds..."))
+    except (_check.CouldNotJudge, OSError, HeldpipeError) as exc:
+        return cannot_judge(exc, False)
+    limit = _check.limit_for(1.0)
+    say(f"\ntimeout=1 s, anything still blocked at {limit:g} s is a hang\n")
+    say(_check.DEMO_HEADER)
+    for label, verdict in rows:
+        say(_check.demo_row(label, verdict, limit))
+    ours = [verdict for label, verdict in rows if label == "heldpipe"]
+    passed = sum(verdict.passed for verdict in ours)
+    say(f"\nheldpipe passed {passed} of {len(ours)}")
+    return 0 if passed == len(ours) else 1
+
+
+def cannot_judge(exc: Exception, as_json: bool) -> int:
+    if as_json:
+        error = {"type": type(exc).__name__, "message": str(exc)}
+        say(json.dumps({"schema": 1, "error": error}))
+    else:
+        note(f"error: cannot judge: {exc}")
+    return EXIT_FAILURE
+
+
+def say(line: str) -> None:
+    write_stdout(line.encode("utf-8", "backslashreplace") + b"\n")
 
 
 def exit_status(result: Result) -> int:
