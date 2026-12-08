@@ -298,7 +298,7 @@ G1 to G4 get tests with generous slack. G8 is checked by reading the code: every
 check → heldpipe supervisor → judge → runner → case command
 ```
 
-The judge starts the runner, times it, looks at the process table, prints one verdict line marked with a random nonce, and exits. The supervisor then kills everything still alive. So a hung runner, a leaky runner and Ctrl-C during `check` are all cleaned by the same code as `run`. The outer call's timeout is `limit + 5` s; if it fires, the case is "did not return".
+The judge starts the runner, times it, looks at the process table, prints one verdict line marked with a random nonce, and exits. The supervisor then kills everything still alive. So a hung runner, a leaky runner and Ctrl-C during `check` are all cleaned by the same code as `run`. The outer call's timeout is `limit + 5` s; if it fires, the case is "did not return" and its `left` is unknown (`?` in the table, `null` in JSON), which fails the case. If the judge ends without a verdict for another reason (the runner killed or exited its process), `check` cannot judge and exits 125.
 
 The judge gives the runner a stdin that is an open pipe nobody writes to, as an agent harness would. A `--cmd` runner is started in its own session, so a group kill inside it cannot hit the judge. For `--python` it points its own fds 1 and 2 at `/dev/null` and reports on a private non-inheritable fd. The function runs in the main thread (so `signal` based runners work) and a watchdog thread reports and calls `os._exit` at the limit.
 
@@ -309,7 +309,7 @@ The judge gives the runner a stdin that is an open pipe nobody writes to, as an 
 - **No false failure.** In cases where the command succeeds, raising, a truthy `timed_out`, a non-zero `exit_code` or `returncode`, or a non-zero runner exit with `--cmd`, fails the case.
 - **Left running.** 0.5 s after the return (or at the limit), the judge scans every `/proc/<pid>/cmdline` for the case's tokens. A match needs a program name of `sleep`, `setsid` or `timeout` and one argument equal to a token. Tokens are random fractional sleep durations such as `20.381947205`. This does not rely on the runner passing its environment through, and it does not count the runner or its own long-lived shell.
 
-The judge holds a bounded buffer of what a `--cmd` runner prints.
+The judge searches what a `--cmd` runner prints as it arrives and stores none of it. It only reports what it observed; the verdict is made by the `check` process.
 
 ### Preflight: refuse to judge blind
 
