@@ -1,9 +1,13 @@
 """The caller's handle on the supervisor, without starting one."""
 
+import os
 import signal
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
+import heldpipe
 from heldpipe import _api
 
 
@@ -15,6 +19,20 @@ class FakeProcess:
 
     def send_signal(self, signum):
         self.signals.append(signum)
+
+
+class PlatformTest(unittest.TestCase):
+    def test_other_systems_are_refused_before_anything_starts(self):
+        for target, name, value in (
+            (sys, "platform", "darwin"),
+            (sys, "platform", "win32"),
+            (sys, "executable", ""),
+            (os.path, "exists", lambda path: False),
+        ):
+            with self.subTest(name=name, value=value), mock.patch.object(target, name, value):
+                with mock.patch.object(subprocess, "Popen", side_effect=AssertionError):
+                    with self.assertRaises(heldpipe.UnsupportedPlatformError):
+                        heldpipe.run("true")
 
 
 class SignalTest(unittest.TestCase):
