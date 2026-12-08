@@ -10,6 +10,7 @@ Linux cannot reuse such a pid. `signal_child` is the only place a signal is sent
 
 import base64
 import ctypes
+import fcntl
 import json
 import os
 import select
@@ -18,6 +19,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -141,6 +143,26 @@ def command_line(pid: int, comm: bytes) -> str:
     return format_command(cmdline, comm)
 
 
+def read_at(fd: int, size: int, offset: int) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        chunk = os.pread(fd, size - len(data), offset + len(data))
+        if not chunk:
+            break
+        data += chunk
+    return bytes(data)
+
+
+def snapshot(fd: int, limit: int) -> tuple[bytes, int, bool]:
+    """Head and tail of a log as it is now, reading no more than `limit` bytes."""
+    total = os.fstat(fd).st_size
+    if total <= limit:
+        return read_at(fd, total, 0), total, False
+    head = read_at(fd, limit // 2, 0)
+    tail = read_at(fd, limit - limit // 2, total - (limit - limit // 2))
+    return join_cut(head, tail, total), total, True
+
+
 def signal_child(pid: int, signum: int) -> None:
     """Signal `pid` only if the kernel confirms it is our unreaped child."""
     try:
@@ -177,6 +199,9 @@ class Supervisor:
         self.seen: dict[tuple[int, int], str | None] = {}
         # Why the call was cancelled, once it is.
         self.cancelled: str | None = None
+        # Keep mode only: the command writes to this file instead of a pipe.
+        self.log: int | None = None
+        self.log_path: bytes | None = None
 
     def prepare(self) -> None:
         """Become a subreaper and take control of signals, before any child exists."""
@@ -211,12 +236,14 @@ class Supervisor:
             if os.getppid() != supervisor:
                 os._exit(127)
 
+        if spec["keep"]:
+            self.open_log()
         self.process = subprocess.Popen(
             [decode(word) for word in spec["argv"]],
             cwd=decode(spec["cwd"]),
             env={decode(name): decode(value) for name, value in spec["env"]},
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
+            stdout=subprocess.PIPE if self.log is None else self.log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
             close_fds=True,
@@ -225,10 +252,25 @@ class Supervisor:
         )
         stat = read_stat(self.process.pid)
         self.command_start = stat.start if stat else None
-        assert self.process.stdout
-        self.output = self.process.stdout.fileno()
-        os.set_blocking(self.output, False)
-        self.selector.register(self.output, selectors.EVENT_READ, self.on_output)
+        if self.process.stdout:
+            self.output = self.process.stdout.fileno()
+            os.set_blocking(self.output, False)
+            self.selector.register(self.output, selectors.EVENT_READ, self.on_output)
+
+    def open_log(self) -> None:
+        """A new private file: mode 0600, unpredictable name, no symlink followed."""
+        folder = decode(self.spec["log_dir"]) or os.fsencode(tempfile.gettempdir())
+        self.log, self.log_path = tempfile.mkstemp(prefix=b"heldpipe-", suffix=b".log", dir=folder)
+        # Append, so that writers cannot overwrite each other.
+        fcntl.fcntl(self.log, fcntl.F_SETFL, fcntl.fcntl(self.log, fcntl.F_GETFL) | os.O_APPEND)
+
+    def remove_log(self) -> None:
+        if self.log_path is not None:
+            try:
+                os.unlink(self.log_path)
+            except OSError:
+                pass
+            self.log_path = None
 
     # Waiting
 
@@ -396,6 +438,19 @@ class Supervisor:
             entries.append([key[0], command, "survived" if key in alive else "killed"])
         return entries, len(self.seen)
 
+    def keep(self) -> tuple[list[list[Any]], int]:
+        """List what is left running, and leave it running."""
+        alive = self.survivors()
+        if self.reap():
+            # A process changing parent during one scan of /proc can be missed.
+            self.pump(0.02)
+            alive.update(self.survivors())
+        entries = [
+            [pid, command_line(pid, stat.comm), "kept"]
+            for (pid, _), stat in list(alive.items())[:MAX_LEFTOVERS]
+        ]
+        return entries, len(alive)
+
     def drain(self) -> None:
         """Read what is buffered. Never wait for end of file beyond DRAIN."""
         end = time.monotonic() + DRAIN
@@ -409,20 +464,34 @@ class Supervisor:
         timed_out = self.exit_code is None
         if not timed_out:
             self.settle()
-        self.kill_all()
-        entries, count = self.leftovers()
+        # A timeout or a cancel kills in keep mode too.
+        keeping = self.log is not None and not timed_out and self.cancelled is None
+        if keeping:
+            entries, count = self.keep()
+        else:
+            self.kill_all()
+            entries, count = self.leftovers()
         self.drain()
         if self.cancelled is not None:
+            self.kill_all()
+            self.remove_log()
             return error("stopped", f"{self.cancelled}; the command and its processes were ended")
+        if self.log is None:
+            output = self.capture.value()
+            total, truncated = self.capture.total, self.capture.truncated
+        else:
+            output, total, truncated = snapshot(self.log, self.spec["max_output"])
+        if not (keeping and count):
+            self.remove_log()
         return {
             "exit_code": None if timed_out else self.exit_code,
             "timed_out": timed_out,
-            "output": encode(self.capture.value()),
-            "truncated": self.capture.truncated,
-            "total_bytes": self.capture.total,
+            "output": encode(output),
+            "truncated": truncated,
+            "total_bytes": total,
             "leftovers": entries,
             "leftover_count": count,
-            "log_path": None,
+            "log_path": None if self.log_path is None else encode(self.log_path),
             "output_still_open": self.output is not None,
             "duration": time.monotonic() - started,
         }
@@ -432,9 +501,11 @@ def error(kind: str, message: str, **extra: Any) -> dict[str, Any]:
     return {"error": dict(kind=kind, message=message, **extra)}
 
 
-def os_error(exc: OSError, spec: dict[str, Any]) -> dict[str, Any]:
+def os_error(exc: OSError, spec: dict[str, Any], log_failed: bool) -> dict[str, Any]:
     name = None if exc.filename is None else os.fsencode(exc.filename)
     stage = "cwd" if name is not None and name == decode(spec["cwd"]) else "command"
+    if log_failed:
+        stage = "log_dir"
     return error(
         "oserror",
         exc.strerror or str(exc),
@@ -444,8 +515,8 @@ def os_error(exc: OSError, spec: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def answer(spec: dict[str, Any]) -> dict[str, Any]:
-    supervisor = Supervisor(spec)
+def answer(supervisor: Supervisor) -> dict[str, Any]:
+    spec = supervisor.spec
     failure: BaseException
     try:
         supervisor.prepare()
@@ -454,13 +525,16 @@ def answer(spec: dict[str, Any]) -> dict[str, Any]:
         return error("unsupported", str(exc))
     except OSError as exc:
         if supervisor.process is None:
-            return os_error(exc, spec)
+            log_failed = spec["keep"] and supervisor.log is None
+            supervisor.remove_log()
+            return os_error(exc, spec, log_failed)
         failure = exc
     except BaseException as exc:
         failure = exc
     # Our own failure: leave nothing running before reporting it.
     if supervisor.process is not None:
         supervisor.kill_all()
+    supervisor.remove_log()
     return error("internal", f"{type(failure).__name__}: {failure}")
 
 
@@ -479,8 +553,8 @@ def read_spec() -> dict[str, Any] | None:
     return json.loads(data)
 
 
-def send(reply: dict[str, Any], parent: int) -> None:
-    """Write the answer, giving up if there is nobody left to read it."""
+def send(reply: dict[str, Any], parent: int) -> bool:
+    """Write the answer. False if there is nobody left to read it."""
     data = memoryview(json.dumps(reply).encode("ascii") + b"\n")
     os.set_blocking(1, False)
     try:
@@ -492,12 +566,17 @@ def send(reply: dict[str, Any], parent: int) -> None:
                 pass
     except BrokenPipeError:
         pass
+    return not data
 
 
 def main() -> None:
     spec = read_spec()
     if spec is not None:
-        send(answer(spec), spec["parent"])
+        supervisor = Supervisor(spec)
+        if not send(answer(supervisor), spec["parent"]) and supervisor.log_path is not None:
+            # Nobody will learn what was kept, so nothing is.
+            supervisor.kill_all()
+            supervisor.remove_log()
     sys.stderr.flush()
     os._exit(0)
 

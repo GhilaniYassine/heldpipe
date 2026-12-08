@@ -90,6 +90,7 @@ def run(
     cwd: str | os.PathLike | None = None,
     env: Mapping | None = None,
     shell: str | os.PathLike = "/bin/sh",
+    log_dir: str | os.PathLike | None = None,
 ) -> Result:
     """Run `command` and return within a bound, whatever it leaves running.
 
@@ -105,6 +106,7 @@ def run(
         cwd=cwd,
         env=env,
         shell=shell,
+        log_dir=log_dir,
     )
     _check_platform()
     reply = _supervise(spec, time.monotonic())
@@ -176,6 +178,7 @@ def _build_spec(
     cwd: Any,
     env: Mapping | None,
     shell: Any,
+    log_dir: Any = None,
 ) -> dict[str, Any]:
     argv = _argv(command, shell)
     timeout = _number(timeout, "timeout")
@@ -188,8 +191,12 @@ def _build_spec(
         raise TypeError("max_output must be an int")
     if max_output < 0:
         raise ValueError("max_output must be 0 or more")
-    if leftovers != "kill":
-        raise ValueError('leftovers must be "kill"')
+    if leftovers not in ("kill", "keep"):
+        raise ValueError('leftovers must be "kill" or "keep"')
+    if log_dir is not None:
+        if leftovers != "keep":
+            raise ValueError('log_dir is only used with leftovers="keep"')
+        log_dir = os.path.abspath(_bytes(log_dir, "log_dir"))
     return {
         "argv": [_encode(word) for word in argv],
         "env": [(_encode(name), _encode(value)) for name, value in _environment(env)],
@@ -198,6 +205,8 @@ def _build_spec(
         "kill_grace": kill_grace,
         "max_output": max_output,
         "parent": os.getpid(),
+        "keep": leftovers == "keep",
+        "log_dir": None if log_dir is None else _encode(log_dir),
     }
 
 
@@ -380,6 +389,9 @@ def _result(reply: dict[str, Any]) -> Result:
     if "error" in reply:
         raise _error(reply["error"])
     output = base64.b64decode(reply["output"])
+    log_path = reply["log_path"]
+    if log_path is not None:
+        log_path = os.fsdecode(base64.b64decode(log_path))
     return Result(
         output=output.decode("utf-8", "replace"),
         output_bytes=output,
@@ -389,7 +401,7 @@ def _result(reply: dict[str, Any]) -> Result:
         total_bytes=reply["total_bytes"],
         leftovers=tuple(Leftover(*entry) for entry in reply["leftovers"]),
         leftover_count=reply["leftover_count"],
-        log_path=reply["log_path"],
+        log_path=log_path,
         output_still_open=reply["output_still_open"],
         duration=reply["duration"],
     )
