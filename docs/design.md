@@ -150,7 +150,7 @@ One consequence to document: a grandchild whose parent ignores SIGTERM gets no S
 
 The caller writes the spec and reads the answer with non-blocking I/O in one selector loop, also collecting the supervisor's stderr (last 4 KiB, used in `SupervisorError`). It is done when it has a full line, and does not wait for end of file.
 
-Backstop: with no answer after `timeout + kill_grace + 8` s, it kills the supervisor (its own unreaped child) and raises `SupervisorError`. It always waits on the supervisor so no zombie stays.
+Backstop: with no answer after `timeout + kill_grace + 8` s, it kills the supervisor (its own unreaped child) and raises `SupervisorError`. It always waits on the supervisor so no zombie stays. It signals the supervisor through a pidfd where the system has one, so a caller that ignores SIGCHLD or reaps all children cannot make it hit a reused pid. A second `KeyboardInterrupt` during the cancel wait propagates at once; the supervisor still cleans up on its own.
 
 ### When things die
 
@@ -158,8 +158,9 @@ Backstop: with no answer after `timeout + kill_grace + 8` s, it kills the superv
 |---|---|
 | Exception or `KeyboardInterrupt` in `run` | The caller closes the supervisor's stdin and stdout, waits up to `kill_grace + 3` s, re-raises. The supervisor sees end of file and cleans up |
 | Caller killed, including SIGKILL | Control pipe reaches end of file; the supervisor cleans up. It also compares `getppid()` each turn, in case the caller had forked and a copy of the pipe lives on |
-| Supervisor gets SIGTERM, SIGINT or SIGHUP | Treated as a cancel |
+| Supervisor gets SIGTERM, SIGINT or SIGHUP | Treated as a cancel. The caller did not ask for it, so `run` raises `SupervisorError` naming the signal instead of returning a half-true result |
 | Supervisor SIGKILLed (OOM, or the command runs `kill -9 $PPID`) | `SupervisorError`. The command process dies through `PR_SET_PDEATHSIG`. **Other descendants may keep running.** Heldpipe does not guess at pids afterwards |
+| Supervisor stopped (`kill -STOP $PPID`) | The caller sends it SIGCONT once, at `timeout + kill_grace + 4` s, so it can finish its work before the backstop |
 | Terminal Ctrl-C | Reaches the caller only (supervisor and command are in other sessions), which cancels |
 
 A cancel always kills, also in keep mode, and removes the log: nobody would learn what was kept. Writing the result to a vanished caller (`EPIPE`) is ignored.
