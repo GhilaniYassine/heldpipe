@@ -6,16 +6,19 @@ import json
 import math
 import os
 import selectors
+import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from importlib import resources
 from typing import Any
 
 # Extra time, beyond timeout and kill_grace, before the caller gives up on the supervisor.
 BACKSTOP = 7.5
+# Earlier, the supervisor is sent SIGCONT once, in case the command stopped it.
+NUDGE = 4.0
 MAX_KILL_GRACE = 30
 
 Command = str | Sequence[str | bytes | os.PathLike]
@@ -104,7 +107,7 @@ def run(
         shell=shell,
     )
     _check_platform()
-    reply = _supervise(spec, time.monotonic() + spec["timeout"] + spec["kill_grace"] + BACKSTOP)
+    reply = _supervise(spec, time.monotonic())
     return _result(reply)
 
 
@@ -194,6 +197,7 @@ def _build_spec(
         "timeout": timeout,
         "kill_grace": kill_grace,
         "max_output": max_output,
+        "parent": os.getpid(),
     }
 
 
@@ -212,36 +216,99 @@ def _source(name: str) -> str:
     return resources.files(__package__).joinpath(name).read_text(encoding="utf-8")
 
 
-def _supervise(spec: dict[str, Any], deadline: float) -> dict[str, Any]:
-    try:
-        process = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", _source("_supervisor.py")],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-            close_fds=True,
-            bufsize=0,
-        )
-    except OSError as exc:
-        raise SupervisorError(f"could not start the supervisor: {exc}") from exc
-    with process:
+class _Supervisor:
+    """The supervisor process. It is only ever signalled through this class."""
+
+    def __init__(self) -> None:
         try:
-            line = _exchange(process, json.dumps(spec).encode("ascii") + b"\n", deadline)
-        except BaseException:
-            process.kill()
-            raise
+            self.process = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-c", _source("_supervisor.py")],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                close_fds=True,
+                bufsize=0,
+            )
+        except OSError as exc:
+            raise SupervisorError(f"could not start the supervisor: {exc}") from exc
+        # A pidfd cannot hit another process, even if the caller reaps behind our back.
         try:
-            process.wait(timeout=1)
+            self.pidfd: int | None = os.pidfd_open(self.process.pid)
+        except (AttributeError, OSError):
+            self.pidfd = None
+
+    def signal(self, signum: int) -> None:
+        try:
+            if self.pidfd is not None and hasattr(signal, "pidfd_send_signal"):
+                signal.pidfd_send_signal(self.pidfd, signum)
+            else:
+                self.process.send_signal(signum)  # does nothing once reaped
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def wait(self, timeout: float) -> None:
+        """Reap the supervisor, killing it if it does not end within `timeout`."""
+        try:
+            self.process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            process.kill()
+            self.kill()
+
+    def kill(self) -> None:
+        self.signal(signal.SIGKILL)
+        self.process.wait()
+
+    def cancel(self, patience: float) -> None:
+        """Hang up, and give the supervisor time to end what the command started."""
+        assert self.process.stdin and self.process.stdout
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.signal(signal.SIGCONT)
+        self.wait(patience)
+
+    def close(self) -> None:
+        for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+            assert stream
+            stream.close()
+        if self.pidfd is not None:
+            os.close(self.pidfd)
+
+
+def _supervise(spec: dict[str, Any], started: float) -> dict[str, Any]:
+    allowed = spec["timeout"] + spec["kill_grace"]
+    supervisor = _Supervisor()
+    try:
+        line = _exchange(
+            supervisor.process,
+            json.dumps(spec).encode("ascii") + b"\n",
+            deadline=started + allowed + BACKSTOP,
+            nudge_at=started + allowed + NUDGE,
+            nudge=lambda: supervisor.signal(signal.SIGCONT),
+        )
+        supervisor.wait(timeout=1)
+    except SupervisorError:
+        supervisor.kill()
+        raise
+    except BaseException:
+        # Interrupted, KeyboardInterrupt included: cancel, then let it propagate.
+        supervisor.cancel(patience=spec["kill_grace"] + 3)
+        raise
+    finally:
+        supervisor.close()
     try:
         return json.loads(line)
     except ValueError as exc:
         raise SupervisorError("the supervisor sent an unreadable answer") from exc
 
 
-def _exchange(process: subprocess.Popen, request: bytes, deadline: float) -> bytes:
+def _exchange(
+    process: subprocess.Popen,
+    request: bytes,
+    *,
+    deadline: float,
+    nudge_at: float,
+    nudge: Callable[[], None],
+) -> bytes:
     """Send the spec and read one line, without ever blocking past `deadline`."""
     assert process.stdin and process.stdout and process.stderr
     pending = memoryview(request)
@@ -256,7 +323,11 @@ def _exchange(process: subprocess.Popen, request: bytes, deadline: float) -> byt
             os.set_blocking(stream.fileno(), False)
             selector.register(stream, events)
         answering = True
+        nudged = False
         while answering:
+            if not nudged and time.monotonic() >= nudge_at:
+                nudge()
+                nudged = True
             left = deadline - time.monotonic()
             if left <= 0:
                 raise SupervisorError("the supervisor did not answer in time")
