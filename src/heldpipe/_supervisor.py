@@ -175,6 +175,8 @@ class Supervisor:
         self.signalled: set[int] = set()
         # (pid, start time) of every leftover seen, with its command line.
         self.seen: dict[tuple[int, int], str | None] = {}
+        # Why the call was cancelled, once it is.
+        self.cancelled: str | None = None
 
     def prepare(self) -> None:
         """Become a subreaper and take control of signals, before any child exists."""
@@ -186,11 +188,15 @@ class Supervisor:
         wake_read, wake_write = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
         # An inherited SIG_IGN for SIGCHLD would let the kernel reap behind our back.
-        for signum in (signal.SIGCHLD, signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(signum, lambda *_: None)
+        signal.signal(signal.SIGCHLD, lambda *_: None)
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(signum, self.on_stop_signal)
         signal.signal(signal.SIGQUIT, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_SETMASK, [])
         self.selector.register(wake_read, selectors.EVENT_READ, self.on_wake)
+        # stdin carried the spec. From here on, its end of file means "cancel".
+        os.set_blocking(0, False)
+        self.selector.register(0, selectors.EVENT_READ, self.on_control)
 
     def prctl(self, option: int, value: int) -> int:
         zero = ctypes.c_ulong(0)
@@ -230,6 +236,9 @@ class Supervisor:
         """Wait up to `timeout` and handle what arrived, one bounded read each."""
         for key, _ in self.selector.select(max(0.0, timeout)):
             key.data(key.fd)
+        # A fork of the caller can hold the control pipe open after the caller died.
+        if os.getppid() != self.spec["parent"]:
+            self.cancel("the caller is gone")
 
     def pump(self, seconds: float) -> None:
         """Keep draining for `seconds`."""
@@ -244,6 +253,22 @@ class Supervisor:
             os.read(fd, READ_SIZE)
         except BlockingIOError:
             pass
+
+    def cancel(self, reason: str) -> None:
+        if self.cancelled is None:
+            self.cancelled = reason
+
+    def on_stop_signal(self, signum: int, _frame: Any) -> None:
+        self.cancel(f"the supervisor received {signal.Signals(signum).name}")
+
+    def on_control(self, fd: int) -> None:
+        try:
+            data = os.read(fd, READ_SIZE)
+        except BlockingIOError:
+            return
+        if not data:
+            self.selector.unregister(fd)
+            self.cancel("the caller closed the control pipe")
 
     def on_output(self, fd: int) -> None:
         try:
@@ -289,7 +314,7 @@ class Supervisor:
     # Phases
 
     def wait_for_command(self, deadline: float) -> None:
-        while self.exit_code is None:
+        while self.exit_code is None and self.cancelled is None:
             left = deadline - time.monotonic()
             if left <= 0:
                 # A command that has exited is not a timeout, however late we look.
@@ -301,7 +326,7 @@ class Supervisor:
     def settle(self) -> None:
         """Give processes that are on their way out a moment to leave."""
         end = time.monotonic() + SETTLE
-        while self.reap() and time.monotonic() < end:
+        while self.reap() and self.cancelled is None and time.monotonic() < end:
             self.turn(end - time.monotonic())
 
     def is_command(self, pid: int, stat: Stat) -> bool:
@@ -387,6 +412,8 @@ class Supervisor:
         self.kill_all()
         entries, count = self.leftovers()
         self.drain()
+        if self.cancelled is not None:
+            return error("stopped", f"{self.cancelled}; the command and its processes were ended")
         return {
             "exit_code": None if timed_out else self.exit_code,
             "timed_out": timed_out,
@@ -439,7 +466,12 @@ def answer(spec: dict[str, Any]) -> dict[str, Any]:
 
 def read_spec() -> dict[str, Any] | None:
     data = bytearray()
+    parent = os.getppid()
     while not data.endswith(b"\n"):
+        if not select.select([0], [], [], TICK)[0]:
+            if os.getppid() != parent:
+                return None
+            continue
         chunk = os.read(0, READ_SIZE)
         if not chunk:
             return None
@@ -447,11 +479,12 @@ def read_spec() -> dict[str, Any] | None:
     return json.loads(data)
 
 
-def send(reply: dict[str, Any]) -> None:
+def send(reply: dict[str, Any], parent: int) -> None:
+    """Write the answer, giving up if there is nobody left to read it."""
     data = memoryview(json.dumps(reply).encode("ascii") + b"\n")
     os.set_blocking(1, False)
     try:
-        while data:
+        while data and os.getppid() == parent:
             select.select([], [1], [], TICK)
             try:
                 data = data[os.write(1, data) :]
@@ -464,7 +497,7 @@ def send(reply: dict[str, Any]) -> None:
 def main() -> None:
     spec = read_spec()
     if spec is not None:
-        send(answer(spec))
+        send(answer(spec), spec["parent"])
     sys.stderr.flush()
     os._exit(0)
 
