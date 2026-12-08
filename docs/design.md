@@ -60,7 +60,7 @@ Frozen dataclasses.
 - `kept`: left running on purpose.
 - `survived`: heldpipe tried and could not end it.
 
-A leftover is any live (not zombie) descendant of the supervisor, other than the command process itself, found when heldpipe stops waiting. On a timeout this includes foreground children. Descendants first seen during cleanup are added. A process that exits by itself within the 0.2 s settle window is not a leftover.
+A leftover is any live (not zombie) descendant of the supervisor, other than the command process itself, found when heldpipe stops waiting. On a timeout this includes foreground children. Descendants first seen during cleanup are added. A process that exits by itself within the 0.2 s settle window is not a leftover. The command process itself is listed only if cleanup could not end it, so that G7 holds for it too.
 
 ### Output cap
 
@@ -125,7 +125,7 @@ The supervisor never waits for end of file as a condition for finishing.
 
 ### The signalling rule
 
-**The supervisor signals only its own direct children that it has not yet reaped.** Linux cannot reuse such a pid, so no signal can reach an unrelated process. It never uses `killpg`, never `kill(-1)`, never matches by name.
+**The supervisor signals only its own direct children that it has not yet reaped.** Linux cannot reuse such a pid, so no signal can reach an unrelated process. It never uses `killpg`, never `kill(-1)`, never matches by name. There is one `os.kill` in the code, and just before it the kernel is asked (`waitid` with `WNOWAIT`) whether the pid is an unreaped child.
 
 Deeper descendants become direct children when their parents die, so a loop reaches all of them:
 
