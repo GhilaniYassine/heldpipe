@@ -49,9 +49,7 @@ class StandardLibraryTest(ProcessTestCase):
 
     def test_asyncio_wait_for_times_out_and_leaves_the_child(self):
         async def attempt():
-            process = await asyncio.create_subprocess_shell(
-                COMMAND, stdout=asyncio.subprocess.PIPE
-            )
+            process = await asyncio.create_subprocess_shell(COMMAND, stdout=asyncio.subprocess.PIPE)
             started = time.monotonic()
             with self.assertRaises(asyncio.TimeoutError):
                 await asyncio.wait_for(process.communicate(), 1)
