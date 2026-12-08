@@ -8,7 +8,7 @@ import asyncio
 import subprocess
 import time
 
-from tests.support import ProcessTestCase, kill_marked, marked_pids
+from tests.support import ProcessTestCase, kill_marked, marked_pids, wait_until
 
 COMMAND = "sleep 4 & echo hi"
 
@@ -19,7 +19,8 @@ class StandardLibraryTest(ProcessTestCase):
     def test_the_shell_exits_at_once_while_the_pipe_stays_open(self):
         with subprocess.Popen(COMMAND, shell=True, stdout=subprocess.PIPE) as process:
             self.assertEqual(process.wait(timeout=2), 0)
-            self.assertTrue(marked_pids(self.mark), "the background child should be alive")
+            # /proc shows no environment while the child is still inside exec.
+            self.assertTrue(wait_until(lambda: marked_pids(self.mark), 1))
 
     def test_run_without_timeout_blocks_until_the_background_child_exits(self):
         started = time.monotonic()
