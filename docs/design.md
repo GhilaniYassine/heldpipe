@@ -26,7 +26,7 @@ result = heldpipe.run(
     cwd=None,                # str / PathLike, None means the caller's
     env=None,                # mapping, None means a copy of os.environ
     shell="/bin/sh",         # used only when command is a str
-    log_dir=None,            # keep mode only, an existing directory
+    log_dir=None,            # keep mode only (ValueError otherwise), an existing directory
 )
 ```
 
@@ -180,7 +180,8 @@ Each call has its own supervisor, pipes and log, and touches only its own childr
 - After a normal exit and the settle window, descendants are listed as `kept` and the supervisor exits. They are re-parented away and heldpipe no longer tracks them.
 - If nothing is kept, the log is deleted and `log_path` is `None`.
 - **On timeout everything is killed**, in keep mode too. `keep` applies to what remains after the command has finished.
-- Heldpipe never deletes a log that something was kept with. `/tmp` is the default and is usually cleared at reboot.
+- Heldpipe never deletes a log that something was kept with. The system temporary directory is the default (`$TMPDIR`, else `/tmp`) and is usually cleared at reboot.
+- If the caller is gone by the time the answer is written, kept processes are killed and the log removed, as for a cancel. A caller interrupted in the instant after it received the answer can still lose track of kept processes.
 
 Known differences from kill mode, all to be written in the README:
 
