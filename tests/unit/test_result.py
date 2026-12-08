@@ -57,6 +57,11 @@ class ResultTest(unittest.TestCase):
         with self.assertRaises(dataclasses.FrozenInstanceError):
             result().exit_code = 1
 
+    def test_an_unreadable_answer_is_a_supervisor_error(self):
+        for line in (b"", b"nonsense\n", b"{}\n", b"[]\n", b'{"error": {}}\n', b'"x"\n', b"\xff\n"):
+            with self.subTest(line=line), self.assertRaises(heldpipe.SupervisorError):
+                _api._result(line)
+
     def test_errors_from_the_supervisor(self):
         missing = _api._error(
             dict(kind="oserror", errno=2, message="No such file", filename=None, stage="command")

@@ -143,6 +143,14 @@ def _run(
     return _result(_supervise(spec, time.monotonic(), cancel))
 
 
+def _result(line: bytes) -> Result:
+    # The command runs as the same user and could write into the supervisor's pipe.
+    try:
+        return _parse(json.loads(line))
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        raise SupervisorError("the supervisor sent an unreadable answer") from exc
+
+
 def _encode(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
@@ -313,7 +321,7 @@ class _Supervisor:
             os.close(self.pidfd)
 
 
-def _supervise(spec: dict[str, Any], started: float, cancel: int | None) -> dict[str, Any]:
+def _supervise(spec: dict[str, Any], started: float, cancel: int | None) -> bytes:
     allowed = spec["timeout"] + spec["kill_grace"]
     supervisor = _Supervisor()
     try:
@@ -325,7 +333,9 @@ def _supervise(spec: dict[str, Any], started: float, cancel: int | None) -> dict
             nudge=lambda: supervisor.signal(signal.SIGCONT),
             cancel=cancel,
         )
-        supervisor.wait(timeout=1)
+        # It exits on its own now. If something else wrote that line, hanging up makes
+        # it clean up instead of being killed with the command's processes still alive.
+        supervisor.cancel(patience=spec["kill_grace"] + 3)
     except SupervisorError:
         supervisor.kill()
         raise
@@ -335,10 +345,7 @@ def _supervise(spec: dict[str, Any], started: float, cancel: int | None) -> dict
         raise
     finally:
         supervisor.close()
-    try:
-        return json.loads(line)
-    except ValueError as exc:
-        raise SupervisorError("the supervisor sent an unreadable answer") from exc
+    return line
 
 
 def _exchange(
@@ -421,7 +428,7 @@ def _collect_complaints(process: subprocess.Popen, complaints: bytearray) -> boo
     return bool(chunk)
 
 
-def _result(reply: dict[str, Any]) -> Result:
+def _parse(reply: dict[str, Any]) -> Result:
     if "error" in reply:
         raise _error(reply["error"])
     output = base64.b64decode(reply["output"])
