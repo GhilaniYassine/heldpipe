@@ -3,6 +3,7 @@
 import os
 import subprocess
 import unittest
+import uuid
 
 import heldpipe
 from tests.support import MARK, kill_marked, marked_pids, wait_until
@@ -10,11 +11,12 @@ from tests.support import MARK, kill_marked, marked_pids, wait_until
 
 class MarkTest(unittest.TestCase):
     def test_a_marked_process_is_found_and_only_it_is_killed(self):
-        other = subprocess.Popen(["sleep", "30"], env={**os.environ, MARK: "other-value"})
-        mine = subprocess.Popen(["sleep", "30"], env={**os.environ, MARK: "mine-value"})
+        ours, theirs = uuid.uuid4().hex, uuid.uuid4().hex
+        other = subprocess.Popen(["sleep", "30"], env={**os.environ, MARK: theirs})
+        mine = subprocess.Popen(["sleep", "30"], env={**os.environ, MARK: ours})
         try:
-            self.assertTrue(wait_until(lambda: marked_pids("mine-value") == [mine.pid]))
-            kill_marked("mine-value")
+            self.assertTrue(wait_until(lambda: marked_pids(ours) == [mine.pid]))
+            kill_marked(ours)
             self.assertEqual(mine.wait(timeout=5), -9)
             self.assertIsNone(other.poll())
         finally:
