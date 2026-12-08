@@ -14,6 +14,9 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 
+[project.scripts]
+heldpipe = "heldpipe._cli:main"
+
 [tool.setuptools]
 package-dir = { "" = "src" }
 packages = ["heldpipe"]

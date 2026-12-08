@@ -218,7 +218,7 @@ The command's output goes to stdout, byte for byte. Heldpipe's own notes go to s
 | 127 | command not found |
 | 130, 143, 129 | heldpipe itself got SIGINT, SIGTERM, SIGHUP, after cleaning up |
 
-Leftovers never change the exit status. argparse's default exit 2 is overridden with 125. A command can also exit 124 or 125 itself; `--json` tells them apart.
+A signal that heldpipe inherited as ignored (nohup, a background job) stays ignored. Leftovers never change the exit status. argparse's default exit 2 is overridden with 125. A command can also exit 124 or 125 itself; `--json` tells them apart.
 
 Interface text:
 
