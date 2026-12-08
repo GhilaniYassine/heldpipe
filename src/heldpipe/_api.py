@@ -97,6 +97,37 @@ def run(
     A str runs through `shell -c`; a sequence runs directly. stdin is /dev/null and
     stdout and stderr are one stream. A timeout does not raise.
     """
+    return _run(
+        command,
+        timeout=timeout,
+        leftovers=leftovers,
+        max_output=max_output,
+        kill_grace=kill_grace,
+        cwd=cwd,
+        env=env,
+        shell=shell,
+        log_dir=log_dir,
+    )
+
+
+class _Cancelled(BaseException):
+    """The file descriptor given as `cancel` became readable."""
+
+
+def _run(
+    command: Command,
+    *,
+    timeout: float = 120.0,
+    leftovers: str = "kill",
+    max_output: int = 1_048_576,
+    kill_grace: float = 1.0,
+    cwd: str | os.PathLike | None = None,
+    env: Mapping | None = None,
+    shell: str | os.PathLike = "/bin/sh",
+    log_dir: str | os.PathLike | None = None,
+    cancel: int | None = None,
+) -> Result:
+    """`run`, which other threads can cancel by making `cancel` readable."""
     spec = _build_spec(
         command,
         timeout=timeout,
@@ -109,8 +140,7 @@ def run(
         log_dir=log_dir,
     )
     _check_platform()
-    reply = _supervise(spec, time.monotonic())
-    return _result(reply)
+    return _result(_supervise(spec, time.monotonic(), cancel))
 
 
 def _encode(data: bytes) -> str:
@@ -283,7 +313,7 @@ class _Supervisor:
             os.close(self.pidfd)
 
 
-def _supervise(spec: dict[str, Any], started: float) -> dict[str, Any]:
+def _supervise(spec: dict[str, Any], started: float, cancel: int | None) -> dict[str, Any]:
     allowed = spec["timeout"] + spec["kill_grace"]
     supervisor = _Supervisor()
     try:
@@ -293,6 +323,7 @@ def _supervise(spec: dict[str, Any], started: float) -> dict[str, Any]:
             deadline=started + allowed + BACKSTOP,
             nudge_at=started + allowed + NUDGE,
             nudge=lambda: supervisor.signal(signal.SIGCONT),
+            cancel=cancel,
         )
         supervisor.wait(timeout=1)
     except SupervisorError:
@@ -317,6 +348,7 @@ def _exchange(
     deadline: float,
     nudge_at: float,
     nudge: Callable[[], None],
+    cancel: int | None = None,
 ) -> bytes:
     """Send the spec and read one line, without ever blocking past `deadline`."""
     assert process.stdin and process.stdout and process.stderr
@@ -331,6 +363,8 @@ def _exchange(
         ):
             os.set_blocking(stream.fileno(), False)
             selector.register(stream, events)
+        if cancel is not None:
+            selector.register(cancel, selectors.EVENT_READ)
         answering = True
         nudged = False
         while answering:
@@ -341,6 +375,8 @@ def _exchange(
             if left <= 0:
                 raise SupervisorError("the supervisor did not answer in time")
             ready = [key.fileobj for key, _ in selector.select(min(left, 0.5))]
+            if cancel in ready:
+                raise _Cancelled
             if process.stdin in ready:
                 try:
                     pending = pending[os.write(process.stdin.fileno(), pending[:65536]) :]

@@ -32,6 +32,10 @@ extend-exclude = ["docs", "*.md"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
 
+[tool.ruff.lint.per-file-ignores]
+# The judge drops the cwd from sys.path before it imports anything else.
+"src/heldpipe/_judge.py" = ["E402"]
+
 [tool.mypy]
 python_version = "3.10"
 files = ["src"]
