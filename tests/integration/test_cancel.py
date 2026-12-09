@@ -294,7 +294,10 @@ class SignalStateTest(ProcessTestCase):
         )
         lines = dict(line.split(":") for line in output.splitlines()[:2])
         self.assertEqual(int(lines["SigBlk"], 16), 0)
-        self.assertEqual(int(lines["SigIgn"], 16), 0)
+        # 32 and 33 are glibc's own. Since CPython 3.13 a process started by subprocess
+        # can arrive with them ignored, and no Python code can change that.
+        glibc_internal = (1 << 31) | (1 << 32)
+        self.assertEqual(int(lines["SigIgn"], 16) & ~glibc_internal, 0)
         self.assertEqual(output.splitlines()[2], "True")
 
     def test_run_from_a_worker_thread_changes_nothing_in_the_caller(self):
