@@ -1,9 +1,83 @@
-# heldpipe
+<h1 align="center">heldpipe</h1>
 
-Run a shell command so the call returns, and see what was left running.
+<p align="center"><b>Your agent's shell tool always comes back, and tells you what it left running.</b></p>
 
-Linux, Python 3.10 or later, no dependencies. A library, a CLI, and a test for the shell tool you
-already have.
+<p align="center">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <img alt="Python 3.10 to 3.14" src="https://img.shields.io/badge/python-3.10%20to%203.14-blue">
+  <img alt="Linux" src="https://img.shields.io/badge/platform-linux-lightgrey">
+  <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-brightgreen">
+  <img alt="187 tests" src="https://img.shields.io/badge/tests-187%20passing-brightgreen">
+</p>
+
+<p align="center"><img src="docs/demo.svg" alt="heldpipe demo: the standard library hangs or reports a timeout while heldpipe returns in 0.3 s and leaves nothing running" width="860"></p>
+
+An agent runs `npm run dev &`. The shell exits, but the server keeps the output pipe open, so a
+shell tool that reads to the end hangs, or times out a command that succeeded, and the server runs
+on. Heldpipe runs the command so the call returns within a bound you set, keeps the output, stops
+what was left behind (or keeps it, your choice) and lists it.
+
+- **A library**: `heldpipe.run(command, timeout=60)`
+- **A CLI**: `heldpipe run -- 'npm run dev & sleep 2; curl localhost:3000'`
+- **A test for the tool you already have**: `heldpipe check` tells you which of eight cases it fails
+- Linux, Python 3.10 or later, standard library only
+
+## Try it in one line
+
+```sh
+curl -fLO https://github.com/GhilaniYassine/heldpipe/releases/download/v0.1.0/heldpipe.pyz && python3 heldpipe.pyz demo
+```
+
+That is the animation above, run live on your machine: a few seconds, and every process it starts
+ends by itself.
+
+## Use it in your agent
+
+Replace the body of your shell tool:
+
+```python
+import heldpipe
+
+
+def bash(command: str) -> str:
+    """The shell tool of an agent loop: it always returns, and says what it cleaned up."""
+    result = heldpipe.run(command, timeout=60)
+    note = ""
+    if result.timed_out:
+        note = "\n[timed out after 60 s; the command was stopped]"
+    elif result.leftover_count:
+        note = f"\n[{result.leftover_count} background process(es) were still running and were stopped]"
+    return result.output + note
+```
+
+```
+>>> bash("sleep 30 & echo server started")
+'server started\n\n[1 background process(es) were still running and were stopped]'
+```
+
+The note tells the model what happened, so it does not wait for a server that is no longer there.
+To let a dev server live on, use `leftovers="keep"` (see [Keeping a server running](#keeping-a-server-running)).
+
+## Install
+
+The one-line download at the top needs no install. To install the library and the `heldpipe` command:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+pip install "git+https://github.com/GhilaniYassine/heldpipe@v0.1.0"
+heldpipe demo
+```
+
+The build fetches `setuptools` from your package index once. Heldpipe itself has no dependencies.
+It is not on PyPI, so `pip install heldpipe` does not work.
+
+The release also has a wheel and `SHA256SUMS`. To check the single file you downloaded:
+
+```sh
+curl -fLO https://github.com/GhilaniYassine/heldpipe/releases/download/v0.1.0/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
 
 ## The bug
 
@@ -60,58 +134,11 @@ Popen docs recipe    4.0 s  b'hi\n'
 The shell had exited 0 at once in all three. The same command through heldpipe is in
 [Library](#library) below.
 
-## Install
-
-Try it with one line, nothing to install:
-
-```sh
-curl -fLO https://github.com/GhilaniYassine/heldpipe/releases/download/v0.1.0/heldpipe.pyz && python3 heldpipe.pyz demo
-```
-
-Or install the library and the `heldpipe` command:
-
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-pip install "git+https://github.com/GhilaniYassine/heldpipe@v0.1.0"
-heldpipe demo
-```
-
-The build fetches `setuptools` from your package index once. Heldpipe itself has no dependencies.
-It is not on PyPI, so `pip install heldpipe` does not work.
-
-The release also has a wheel and `SHA256SUMS`. To check the single file you downloaded:
-
-```sh
-curl -fLO https://github.com/GhilaniYassine/heldpipe/releases/download/v0.1.0/SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS
-```
-
 ## demo
 
-Three cases, three runners, all measured as you watch:
-
-```
-$ heldpipe demo
-running 9 cases, a few seconds...
-
-timeout=1 s, anything still blocked at 5 s is a hang
-
-case                  runner                 returned   output                  left  result
-background-child      subprocess.run         1.0 s      raised TimeoutExpired      1  FAIL
-background-child      Popen docs recipe      > 5.0 s    lost                       1  FAIL
-background-child      heldpipe               0.3 s      kept                       0  pass
-setsid-child          subprocess.run         1.0 s      raised TimeoutExpired      1  FAIL
-setsid-child          Popen docs recipe      > 5.0 s    lost                       1  FAIL
-setsid-child          heldpipe               0.3 s      kept                       0  pass
-double-fork-timeout   subprocess.run         1.0 s      kept                       2  FAIL
-double-fork-timeout   Popen docs recipe      > 5.0 s    lost                       2  FAIL
-double-fork-timeout   heldpipe               1.1 s      kept                       0  pass
-
-heldpipe passed 3 of 3
-```
-
-`returned` is how long the call took, `left` is how many of the case's own processes were still
+`heldpipe demo` runs three cases through `subprocess.run`, the recipe from the Python
+documentation, and heldpipe, side by side. `returned` is how long the call took, anything still
+blocked after 5 s counts as a hang, and `left` is how many of the case's own processes were still
 alive half a second later.
 
 ## run
@@ -279,6 +306,8 @@ the runner's word for it.
 ```
 heldpipe check (--python MODULE:FUNCTION | --cmd TEMPLATE) [--timeout S] [--json]
 ```
+
+<p align="center"><img src="docs/check.svg" alt="heldpipe check: a plain subprocess.run tool passes 1 of 8 cases; the same tool built on heldpipe passes 8 of 8" width="860"></p>
 
 - `--python` calls `FUNCTION(command, timeout=S)`. It may be `async`, and may return `str`,
   `bytes`, or an object with `output`, or `stdout` and `stderr`. The current folder is on the
@@ -500,6 +529,8 @@ Lint and types (development tools only):
 python3 -m venv .venv && .venv/bin/pip install ruff mypy
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
 ```
+
+The pictures in `docs/` are made from real runs: `python3 scripts/make_demo.py` redraws them.
 
 Release files in `dist/` (wheel, `heldpipe.pyz`, `SHA256SUMS`); nothing is published:
 
