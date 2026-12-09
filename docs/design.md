@@ -1,6 +1,6 @@
 # Heldpipe 0.1.0 design
 
-This is the behaviour contract. Build to it and audit against it. Where the code cannot meet a line here, change this file in the same pull request and say why. Nothing in it has been run.
+This is the behaviour contract. Build to it and audit against it. Where the code cannot meet a line here, change this file in the same pull request and say why. It was written before any code ran; 0.1.0 was then built and tested against it (see `progress.md`).
 
 Platform: Linux with `/proc`, CPython 3.10 or later, standard library only at runtime.
 
@@ -148,7 +148,7 @@ One consequence to document: a grandchild whose parent ignores SIGTERM gets no S
 
 ### Caller side
 
-The caller writes the spec and reads the answer with non-blocking I/O in one selector loop, also collecting the supervisor's stderr (last 4 KiB, used in `SupervisorError`). It is done when it has a full line, and does not wait for end of file.
+The caller writes the spec and reads the answer with non-blocking I/O in one selector loop, also collecting the supervisor's stderr (last 4 KiB, used in `SupervisorError`). It is done when it has a full line, and does not wait for end of file. It then hangs up and reaps the supervisor, so one that is still running (because something else wrote that line) cleans up instead of being killed. A line that is not a valid answer raises `SupervisorError`.
 
 Backstop: with no answer after `timeout + kill_grace + 8` s, it kills the supervisor (its own unreaped child) and raises `SupervisorError`. It always waits on the supervisor so no zombie stays. It signals the supervisor through a pidfd where the system has one, so a caller that ignores SIGCHLD or reaps all children cannot make it hit a reused pid. A second `KeyboardInterrupt` during the cancel wait propagates at once; the supervisor still cleans up on its own.
 

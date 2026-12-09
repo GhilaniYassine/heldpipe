@@ -1,9 +1,11 @@
 """What happens when someone dies or is interrupted in the middle of a call."""
 
+import asyncio
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from unittest import mock
@@ -123,6 +125,12 @@ class SupervisorSignalTest(ProcessTestCase):
                 self.assertLess(time.monotonic() - started, 4)
                 self.assertEqual(marked_pids(self.mark), [])
 
+    def test_a_command_writing_into_the_supervisors_pipe(self):
+        # Not a security boundary, but it must fail as a heldpipe error.
+        with self.assertRaises(heldpipe.SupervisorError):
+            heldpipe.run("echo '{}' > /proc/$PPID/fd/1; sleep 1")
+        self.assertTrue(wait_until(lambda: not marked_pids(self.mark), 5))
+
     def test_a_killed_supervisor_raises_quickly(self):
         self.leaves_processes = True  # documented: other descendants may keep running
         started = time.monotonic()
@@ -196,6 +204,62 @@ class SupervisorSignalTest(ProcessTestCase):
         program = "import heldpipe; print(heldpipe.run('sleep 21 & echo inner').output, end='')"
         result = heldpipe.run([sys.executable, "-c", program], timeout=20)
         self.assertEqual((result.output, result.exit_code, result.leftovers), ("inner\n", 0, ()))
+
+
+class DocumentedBehaviourTest(ProcessTestCase):
+    """Claims the README makes."""
+
+    def test_an_inner_keep_is_treated_by_the_outer_calls_rule(self):
+        program = (
+            "import heldpipe, os\n"
+            "r = heldpipe.run('sleep 21 &', leftovers='keep')\n"
+            "os.unlink(r.log_path)\n"
+            "print(r.leftovers[0].status)\n"
+        )
+        result = heldpipe.run([sys.executable, "-c", program], timeout=20)
+        self.assertEqual(result.output, "kept\n")
+        self.assertEqual(
+            [(i.command, i.status) for i in result.leftovers], [("sleep 21", "killed")]
+        )
+
+    def test_cancelling_an_asyncio_wait_does_not_stop_the_command(self):
+        seen = []
+
+        async def main():
+            call = asyncio.to_thread(heldpipe.run, "sleep 21", timeout=2)
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(call, 0.7)
+            seen.extend(marked_pids(self.mark))
+
+        asyncio.run(main())  # returns once the worker thread is done
+        self.assertTrue(seen, "the command should still have been running")
+
+    def test_a_grandchild_behind_a_stubborn_parent_gets_only_sigkill(self):
+        child = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *a: print('got TERM', flush=True))\n"
+            "time.sleep(21)\n"
+        )
+        parent = (
+            "import signal, subprocess, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "subprocess.Popen([sys.executable, '-c', sys.argv[1]])\n"
+            "time.sleep(21)\n"
+        )
+        result = heldpipe.run([sys.executable, "-c", parent, child], timeout=1, kill_grace=0.5)
+        self.assertEqual(result.output, "")
+        self.assertEqual([item.status for item in result.leftovers], ["killed"])
+
+    def test_a_caller_without_standard_streams(self):
+        with tempfile.NamedTemporaryFile("r") as report:
+            program = (
+                "import os, heldpipe\n"
+                "for fd in (0, 1, 2): os.close(fd)\n"
+                "r = heldpipe.run('echo ok; echo err >&2')\n"
+                f"open({report.name!r}, 'w').write(r.output)\n"
+            )
+            done = subprocess.run([sys.executable, "-c", program], timeout=20)
+            self.assertEqual((done.returncode, report.read()), (0, "ok\nerr\n"))
 
 
 class SignalStateTest(ProcessTestCase):
