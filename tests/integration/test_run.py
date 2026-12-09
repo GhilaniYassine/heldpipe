@@ -165,10 +165,9 @@ class BehaviourTest(RunCase):
 
 class TimeGuaranteeTest(RunCase):
     def test_no_settle_wait_without_descendants(self):
-        times = []
-        for _ in range(5):
-            self.run_timed("true")
-            times.append(self.elapsed)
+        # `duration` is measured inside the supervisor, so it includes any settle wait
+        # and excludes interpreter startup, which can itself take over 0.2 s.
+        times = [self.run_timed("true").duration for _ in range(5)]
         self.assertLess(min(times), 0.2)
 
     def test_an_exit_just_before_the_deadline_is_not_a_timeout(self):

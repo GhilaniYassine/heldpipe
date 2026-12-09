@@ -432,6 +432,11 @@ subprocess.run  0.4 ms
 heldpipe.run    23.9 ms
 ```
 
+  In the official `python:3.x-slim` images, running as a non-root user, it took 140 to 180 ms: the
+  images ship no compiled standard library and that user cannot create it, so each supervisor
+  recompiles it. Running `python -m compileall -q /usr/local/lib/python3.*` as root while building
+  your image avoids that (about 30 ms on 3.13).
+
 - If your process is PID 1 or a child subreaper, kept processes come back to it and you must reap
   them.
 - A second Ctrl-C while `run` is cancelling returns to you at once; the supervisor finishes the
@@ -449,8 +454,8 @@ Keep mode differs from kill mode:
 
 | | |
 |---|---|
-| Tested | CPython 3.10.12, Linux 6.8, x86_64, `/bin/sh` = dash (the fixtures also with bash) |
-| Expected, not tested | later CPython versions, other Linux architectures and distributions |
+| Tested | CPython 3.10 to 3.14 on Linux 6.8, x86_64, `/bin/sh` = dash (the fixtures also with bash). 3.12 to 3.14 in Debian containers |
+| Expected, not tested | other Linux kernels, architectures and distributions |
 | Not supported | macOS, Windows (`UnsupportedPlatformError`) |
 
 ## When to use something else
