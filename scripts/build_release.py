@@ -25,7 +25,7 @@ def build_wheel(work: Path, out: Path) -> Path:
     # Build from a copy, so no build/ or egg-info folder lands in the source tree.
     source = work / "source"
     shutil.copytree(ROOT / "src", source / "src", ignore=SKIP)
-    for name in ("pyproject.toml", "README.md"):
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
         shutil.copy(ROOT / name, source / name)
     subprocess.run(
         [

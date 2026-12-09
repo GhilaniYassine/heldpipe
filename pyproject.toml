@@ -9,10 +9,16 @@ description = "Run a shell command so the call returns, and see what was left ru
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
+license = { text = "MIT" }
+authors = [{ name = "Yassine Ghilani" }]
 classifiers = [
+    "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
 ]
+
+[project.urls]
+Repository = "https://github.com/GhilaniYassine/heldpipe"
 
 [project.scripts]
 heldpipe = "heldpipe._cli:main"

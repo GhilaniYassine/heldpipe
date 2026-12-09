@@ -62,7 +62,13 @@ The shell had exited 0 at once in all three. The same command through heldpipe i
 
 ## Install
 
-The repository is private, so you need git access to it.
+Try it with one line, nothing to install:
+
+```sh
+curl -fLO https://github.com/GhilaniYassine/heldpipe/releases/download/v0.1.0/heldpipe.pyz && python3 heldpipe.pyz demo
+```
+
+Or install the library and the `heldpipe` command:
 
 ```sh
 python3 -m venv .venv
@@ -72,13 +78,13 @@ heldpipe demo
 ```
 
 The build fetches `setuptools` from your package index once. Heldpipe itself has no dependencies.
+It is not on PyPI, so `pip install heldpipe` does not work.
 
-Or take the single file from the release, with nothing to install:
+The release also has a wheel and `SHA256SUMS`. To check the single file you downloaded:
 
 ```sh
-gh release download v0.1.0 -R GhilaniYassine/heldpipe -p heldpipe.pyz -p SHA256SUMS
+curl -fLO https://github.com/GhilaniYassine/heldpipe/releases/download/v0.1.0/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-python3 heldpipe.pyz demo
 ```
 
 ## demo
@@ -496,4 +502,6 @@ Release files in `dist/` (wheel, `heldpipe.pyz`, `SHA256SUMS`); nothing is publi
 python3 scripts/build_release.py
 ```
 
-No license has been chosen yet.
+## License
+
+[MIT](LICENSE)

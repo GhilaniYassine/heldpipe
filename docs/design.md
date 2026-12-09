@@ -1,6 +1,6 @@
 # Heldpipe 0.1.0 design
 
-This is the behaviour contract. Build to it and audit against it. Where the code cannot meet a line here, change this file in the same pull request and say why. It was written before any code ran; 0.1.0 was then built and tested against it (see `progress.md`).
+This is the behaviour contract. Build to it and audit against it. Where the code cannot meet a line here, change this file in the same pull request and say why. It was written before any code ran; 0.1.0 was then built and tested against it.
 
 Platform: Linux with `/proc`, CPython 3.10 or later, standard library only at runtime.
 
@@ -372,4 +372,4 @@ Put these in the README in plain words.
 
 ## 8. Style
 
-Plain monospace text. No colour, spinners or motion in 0.1.0. Messages are lower case, start with what happened, and carry pids and numbers. The mockup in `mockup/index.html` shows the three commands with illustrative figures.
+Plain monospace text. No colour, spinners or motion in 0.1.0. Messages are lower case, start with what happened, and carry pids and numbers.
