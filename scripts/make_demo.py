@@ -90,8 +90,10 @@ class Scene:
         css = [
             "text{font-family:'DejaVu Sans Mono','SF Mono',Menlo,Consolas,monospace;"
             f"font-size:{FONT}px;white-space:pre}}",
-            f".row{{opacity:0;animation-duration:{total:.2f}s;animation-iteration-count:infinite;"
+            # Without animation the finished picture shows: only the keyframes start blank.
+            f".row{{animation-duration:{total:.2f}s;animation-iteration-count:infinite;"
             "animation-timing-function:step-end}",
+            "@media (prefers-reduced-motion:reduce){*{animation:none!important}}",
         ]
         body = []
         for index, (at, pieces, typed) in enumerate(self.rows):
@@ -118,7 +120,7 @@ class Scene:
                 css.append(f"#k{index} rect{{animation:c{index} {total:.2f}s infinite linear}}")
                 body.append(
                     f'<clipPath id="k{index}"><rect x="{PAD_X}" y="{y - FONT - 2}" '
-                    f'width="0" height="{LINE_H}"/></clipPath>'
+                    f'width="{width:.0f}" height="{LINE_H}"/></clipPath>'
                 )
                 line = line.replace(
                     '<text class="row', f'<text clip-path="url(#k{index})" class="row'
